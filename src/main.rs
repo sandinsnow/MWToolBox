@@ -22,8 +22,11 @@ fn main() {
     // Headless self-check mode, used by CI to assert the invariants that the
     // GUI itself cannot expose (no duplicate shortcuts, icon sources present).
     // It runs before GPUI takes over the process and never opens a window.
-    if std::env::args().any(|arg| arg == "--self-check") {
-        match selfcheck::run() {
+    //
+    // Usage: MWToolBox.exe --self-check [report-path]
+    if let Some(index) = std::env::args().position(|arg| arg == "--self-check") {
+        let report_path = std::env::args().nth(index + 1);
+        match selfcheck::run(report_path.as_deref()) {
             Ok(()) => std::process::exit(0),
             Err(message) => {
                 eprintln!("{message}");

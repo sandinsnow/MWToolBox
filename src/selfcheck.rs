@@ -5,21 +5,29 @@
 //! checked here instead. Run with:
 //!
 //! ```text
-//! MWToolBox.exe --self-check
+//! MWToolBox.exe --self-check [报告文件路径]
 //! ```
 //!
-//! Output is plain text on stdout and the exit code is `0` when every check
-//! passes, `1` otherwise. The build uses the Windows GUI subsystem, so stdout
-//! is only visible when the process is launched from a console that inherits
-//! the standard handles — CI does exactly that.
+//! The report is written to stdout and, when a path is given, to that file.
+//! The exit code is `0` when every check passes, `1` otherwise.
+//!
+//! Why the file matters: the binary uses the Windows GUI subsystem, so a
+//! PowerShell caller does not get `$LASTEXITCODE` populated for it (the
+//! shell does not wait for GUI processes the way it does for console ones).
+//! A report file gives CI a deterministic signal that does not depend on
+//! shell-specific process handling.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::io::Write;
 
 use crate::detect;
 use crate::model::canonical_name;
 use crate::native_icon;
 use crate::store::StoreData;
+
+/// Marker written on the last line of a passing report.
+const OK_MARKER: &str = "SELF-CHECK OK";
 
 /// A single check outcome, collected and reported together.
 struct Report {
@@ -170,7 +178,10 @@ fn check_only_launch_entries(entries: &[crate::model::AppEntry], report: &mut Re
 }
 
 /// Run every check and return `Ok(())` when all of them pass.
-pub fn run() -> Result<(), String> {
+///
+/// `report_path` receives the same text as stdout. The file is written even
+/// when a check fails, so CI can inspect the details after a red build.
+pub fn run(report_path: Option<&str>) -> Result<(), String> {
     let data = StoreData::default();
     let entries = detect::detect_entries(&data);
 
@@ -180,15 +191,30 @@ pub fn run() -> Result<(), String> {
     check_only_launch_entries(&entries, &mut report);
     check_native_icon_coverage(&entries, &mut report);
 
-    for note in &report.notes {
-        println!("{note}");
+    let mut lines: Vec<String> = Vec::new();
+    lines.extend(report.notes.iter().cloned());
+    lines.extend(report.failures.iter().cloned());
+    if report.failures.is_empty() {
+        lines.push(format!("{OK_MARKER} ({} entries)", entries.len()));
+    } else {
+        lines.push(format!(
+            "SELF-CHECK FAILED ({} failure(s), {} entries)",
+            report.failures.len(),
+            entries.len()
+        ));
     }
-    for failure in &report.failures {
-        println!("{failure}");
+
+    let text = format!("{}\n", lines.join("\n"));
+    print!("{text}");
+    let _ = std::io::stdout().flush();
+
+    if let Some(path) = report_path {
+        if let Err(error) = std::fs::write(path, text.as_bytes()) {
+            return Err(format!("cannot write report to {path}: {error}"));
+        }
     }
 
     if report.failures.is_empty() {
-        println!("SELF-CHECK OK ({} entries)", entries.len());
         Ok(())
     } else {
         Err(format!("{} self-check failure(s)", report.failures.len()))

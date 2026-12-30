@@ -81,14 +81,27 @@ jobs:
 
       # 运行时闸门：检测结果不得出现同名或同目标的重复条目，且每个条目都要有图标源。
       # GUI 无法在无人值守环境下驱动，因此这组不变量通过 --self-check 暴露。
+      #
+      # 判定依据是报告文件而不是退出码：产物是 Windows GUI 子系统程序，
+      # PowerShell 对 GUI 进程不填充 $LASTEXITCODE（它不等待 GUI 进程），
+      # 因此以文件中的 SELF-CHECK OK 标记为准。
       - name: Runtime self-check
         shell: pwsh
         run: |
-          $exe = "target\${{ env.TARGET }}\release\MWToolBox.exe"
-          if (-not (Test-Path $exe)) { $exe = "target\release\MWToolBox.exe" }
-          if (-not (Test-Path $exe)) { throw "MWToolBox.exe not found" }
-          & $exe --self-check
-          if ($LASTEXITCODE -ne 0) { throw "self-check failed with exit code $LASTEXITCODE" }
+          $exe = "target\release\MWToolBox.exe"
+          if (-not (Test-Path $exe)) { throw "$exe not found" }
+          $report = Join-Path $env:RUNNER_TEMP "self-check.txt"
+          $process = Start-Process -FilePath $exe -ArgumentList "--self-check", $report -Wait -PassThru -NoNewWindow
+          if (Test-Path $report) {
+            Write-Host "---- self-check report ----"
+            Get-Content $report | ForEach-Object { Write-Host $_ }
+          } else {
+            throw "self-check produced no report (exit code $($process.ExitCode))"
+          }
+          if ((Get-Content $report -Raw) -notmatch "SELF-CHECK OK") {
+            throw "self-check reported failures (exit code $($process.ExitCode))"
+          }
+          Write-Host "self-check exit code: $($process.ExitCode)"
 
       - name: Verify PE subsystem is GUI
         shell: pwsh

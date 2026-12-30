@@ -36,7 +36,7 @@ cargo build --release
 ## 自检
 
 ```bash
-cargo run -- --self-check
+cargo run -- --self-check [报告文件路径]
 ```
 
 无头运行，输出检测结果的运行时不变量并以退出码表态（`0` 通过 / `1` 失败）：
@@ -48,6 +48,8 @@ cargo run -- --self-check
 - `native-icon-coverage`：本地图标提取成功率（信息项，不阻断）
 
 该模式是 CI 的运行时闸门：GUI 无法在无人值守环境下驱动，因此把这组不变量固化到可执行入口。
+
+传入报告文件路径时，同样的内容会写入该文件。CI 以文件中的 `SELF-CHECK OK` 标记作为判定依据——产物是 Windows GUI 子系统程序，PowerShell 不为 GUI 进程填充 `$LASTEXITCODE`（它不等待 GUI 进程），只依赖退出码会误判。
 
 ## CI
 
