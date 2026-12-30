@@ -44,9 +44,11 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
+      # 工具链版本与 rust-toolchain.toml 保持一致。
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.101.0
           targets: ${{ env.TARGET }}
 
       - name: Rust cache

@@ -191,10 +191,7 @@ pub fn run() -> Result<(), String> {
         println!("SELF-CHECK OK ({} entries)", entries.len());
         Ok(())
     } else {
-        Err(format!(
-            "{} self-check failure(s)",
-            report.failures.len()
-        ))
+        Err(format!("{} self-check failure(s)", report.failures.len()))
     }
 }
 

@@ -1,0 +1,11 @@
+# 固定工具链版本，保证本地与 CI 的 rustfmt / clippy 行为一致。
+#
+# 为什么要固定：rustfmt 的排版规则会随版本变化（例如 1.101 把短的
+# `format!("...", x)` 合并成单行），若本地用 A 版、CI 用 B 版，
+# 「本地 fmt 干净、CI fmt 失败」会反复出现，且失败点与代码质量无关。
+#
+# 版本升级时改这里一行即可，CI 工作流读取同一份文件。
+[toolchain]
+channel = "1.101.0"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-msvc"]
