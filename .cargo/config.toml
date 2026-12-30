@@ -1,0 +1,3 @@
+# Build dependencies (including proc-macros) must keep the dynamic host CRT.
+# Static CRT is applied only to the final binary via `cargo rustc -- -C ...`
+# in scripts/build-release.sh.

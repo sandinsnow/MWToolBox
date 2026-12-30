@@ -1,0 +1,133 @@
+# 便携单文件 exe 发布流水线。
+# 触发：推送 v* 标签（如 v0.1.0）。产物：免安装单 exe + SHA256，发布到 GitHub Releases。
+#
+# 复用 scripts/build-release.sh：静态 CRT 只作用于最终二进制
+# （`cargo rustc -- -C target-feature=+crt-static`），宿主 proc-macro 保持动态 CRT，
+# 否则 rustc 在 Windows 上会以 STATUS_ACCESS_VIOLATION 崩溃。
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要构建/发布的标签（如 v0.1.0）"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  APP_NAME: MWToolBox
+  TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # 必须全量克隆：浅克隆会把附注标签剥成它指向的提交，
+          # 下面 `git tag -l --format='%(contents)'` 就会取到 commit message 而不是标签附注。
+          fetch-depth: 0
+
+      - name: Resolve tag
+        id: tag
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          [ -z "$TAG" ] && TAG="${GITHUB_REF#refs/tags/}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          key: ${{ env.TARGET }}-release
+
+      # GPUI 的 release 构建需要 fxc.exe 编译 HLSL 着色器，缺失时 build.rs panic。
+      # Windows SDK 版本随 runner 镜像变化，因此动态查找最新版本。
+      - name: Locate fxc.exe
+        shell: pwsh
+        run: |
+          $sdkBin = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $fxc = Get-ChildItem -Path $sdkBin -Recurse -Filter fxc.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $fxc) { throw "fxc.exe not found under $sdkBin" }
+          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using fxc: $($fxc.FullName)"
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      - name: Build static-CRT exe
+        shell: bash
+        run: bash scripts/build-release.sh
+
+      - name: Stage artifacts (rename + checksum)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.tag }}"
+          OUT="dist-release"
+          mkdir -p "$OUT"
+          cp -f release/MWToolBox.exe "$OUT/${APP_NAME}.exe"
+
+          SHA=$(sha256sum "$OUT/${APP_NAME}.exe" | awk '{print $1}')
+          echo "$SHA" > "$OUT/${APP_NAME}.exe.sha256"
+          echo "sha256=$SHA" >> "$GITHUB_ENV"
+
+          # 发布说明：优先取附注标签内容，回退为标签名。
+          # ⚠️ `actions/checkout` 在 tag 触发时不保证把 annotated tag 的 tag 对象落地，
+          # 标签引用会被剥成它指向的 commit，于是取到的是 commit message。
+          # 三级回退：① 本地标签引用 → ② GitHub API 取标签对象 → ③ 标签名兜底。
+          git fetch --force --tags origin 2>/dev/null || true
+          NOTES=$(git for-each-ref "refs/tags/$TAG" --format='%(contents)' 2>/dev/null | head -n -1)
+          if [ -z "$NOTES" ]; then
+            NOTES=$(curl -sf -H "Authorization: Bearer $GITHUB_TOKEN" \
+              "${{ github.api_url }}/repos/${{ github.repository }}/git/tags/$TAG" \
+              | python -c "import sys,json;print(json.load(sys.stdin).get('message',''))" \
+              2>/dev/null || echo "")
+          fi
+          [ -z "$NOTES" ] && NOTES="$TAG"
+          printf '%s\n' "$NOTES" > "$OUT/release-notes.md"
+
+          ls -la "$OUT"
+
+      - name: Verify PE subsystem is GUI
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Subsystem 2 = Windows GUI：双击启动不弹控制台窗口。
+          python - <<'PY'
+          import struct, sys
+          path = "dist-release/MWToolBox.exe"
+          data = open(path, "rb").read()
+          pe = struct.unpack_from("<I", data, 0x3C)[0]
+          subsystem = struct.unpack_from("<H", data, pe + 24 + 68)[0]
+          if subsystem != 2:
+              sys.exit(f"expected GUI subsystem (2), got {subsystem}")
+          print(f"PE subsystem = GUI, size = {len(data)/1024/1024:.2f} MiB")
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: ${{ env.APP_NAME }} ${{ steps.tag.outputs.tag }}
+          body_path: dist-release/release-notes.md
+          files: |
+            dist-release/${{ env.APP_NAME }}.exe
+            dist-release/${{ env.APP_NAME }}.exe.sha256

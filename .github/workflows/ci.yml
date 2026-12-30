@@ -1,0 +1,108 @@
+# 每次 push / PR 的质量闸门。
+# 与 release.yml 的区别：这里不打包、不发版，只回答一个问题「这次改动能不能过」。
+#
+# 闸门清单：
+#   1. cargo fmt --check          格式一致
+#   2. cargo clippy -D warnings    静态检查零告警
+#   3. cargo test                 全部单元测试
+#   4. cargo build --release      便携单文件 exe 能否构建出来
+#   5. MWToolBox.exe --self-check 运行时不变量（无重复快捷方式、图标源齐备）
+#
+# 关于 fxc.exe：GPUI 0.2.2 在 release 构建（非 debug_assertions）下会用
+# fxc.exe 编译 HLSL 着色器，缺失时 build.rs 直接 panic。GitHub 的
+# windows-latest 自带 Windows SDK，但版本号随镜像变化，因此这里动态查找
+# 最新的 fxc.exe 并通过 GPUI_FXC_PATH 传入，不能写死路径。
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TARGET: x86_64-pc-windows-msvc
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          key: ${{ env.TARGET }}
+
+      # GPUI 的 release 构建需要 fxc.exe 编译着色器，路径随 Windows SDK 版本变化。
+      - name: Locate fxc.exe
+        shell: pwsh
+        run: |
+          $sdkBin = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $fxc = Get-ChildItem -Path $sdkBin -Recurse -Filter fxc.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $fxc) { throw "fxc.exe not found under $sdkBin" }
+          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using fxc: $($fxc.FullName)"
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      - name: Build portable exe
+        run: cargo build --locked --release --bin MWToolBox
+
+      # 运行时闸门：检测结果不得出现同名或同目标的重复条目，且每个条目都要有图标源。
+      # GUI 无法在无人值守环境下驱动，因此这组不变量通过 --self-check 暴露。
+      - name: Runtime self-check
+        shell: pwsh
+        run: |
+          $exe = "target\${{ env.TARGET }}\release\MWToolBox.exe"
+          if (-not (Test-Path $exe)) { $exe = "target\release\MWToolBox.exe" }
+          if (-not (Test-Path $exe)) { throw "MWToolBox.exe not found" }
+          & $exe --self-check
+          if ($LASTEXITCODE -ne 0) { throw "self-check failed with exit code $LASTEXITCODE" }
+
+      - name: Verify PE subsystem is GUI
+        shell: pwsh
+        run: |
+          # Subsystem 2 = Windows GUI：不弹控制台窗口。
+          $exe = "target\release\MWToolBox.exe"
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $subsystem = [BitConverter]::ToUInt16($bytes, $peOffset + 24 + 68)
+          if ($subsystem -ne 2) { throw "expected GUI subsystem (2), got $subsystem" }
+          $size = [math]::Round((Get-Item $exe).Length / 1MB, 2)
+          Write-Host "PE subsystem = GUI, size = $size MiB"
+
+      - name: Upload exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MWToolBox-windows-x64
+          path: target/release/MWToolBox.exe
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,14 @@
+# 仓库统一使用 LF：CI 的 bash 步骤（scripts/build-release.sh）依赖 LF 换行，
+# CRLF 会让 bash 报 "command not found $'\r'"。
+* text=auto eol=lf
+
+# Windows 批处理与 RC 资源脚本保持 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.rc text eol=crlf
+
+# 二进制资源不参与换行转换
+*.ico binary
+*.png binary
+*.jpg binary
+*.exe binary
